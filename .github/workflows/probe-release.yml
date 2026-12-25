@@ -4,6 +4,7 @@ on:
 permissions:
   contents: write
   actions: write
+  pull-requests: write
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -12,23 +13,39 @@ jobs:
         with:
           fetch-depth: 0
       - name: Create and push a side branch
+        id: side
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name probe
           git config user.email probe@example.com
-          git checkout -b side
+          BRANCH="side-${{ github.run_id }}"
+          git checkout -b "$BRANCH"
           echo probe > probe.txt
           git add probe.txt
           git commit -m "chore: probe"
-          git push origin side
-      - name: Dispatch CI on the side branch and wait for the CI gate check
+          git push origin "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+      - name: Open a pull request
+        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.side.outputs.branch }}
         run: |
           set -euo pipefail
-          SHA=$(git rev-parse HEAD)
-          gh api "repos/$REPO/actions/workflows/probe-ci.yml/dispatches" -f ref=side
+          NUMBER=$(gh pr create --repo "$REPO" --head "$BRANCH" --base main --title "probe" --body "probe")
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+      - name: Dispatch CI on the pull request head and wait for the CI gate check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.side.outputs.branch }}
+        run: |
+          set -euo pipefail
+          SHA=$(gh api "repos/$REPO/contents/probe.txt" -q .content >/dev/null; git rev-parse HEAD)
+          gh api "repos/$REPO/actions/workflows/probe-ci.yml/dispatches" -f ref="$BRANCH"
           RES=""
           for i in $(seq 1 60); do
             RES=$(gh api "repos/$REPO/commits/$SHA/check-runs" --jq '[.check_runs[] | select(.name=="CI gate") | .conclusion] | join(",")')
@@ -37,8 +54,12 @@ jobs:
           done
           echo "CI gate conclusion: $RES"
           [ "$RES" = "success" ]
-      - name: Fast-forward main with the checked commit
+      - name: Merge the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           set -euo pipefail
-          git push origin side:main
-          echo "PUSH TO MAIN SUCCEEDED"
+          gh pr merge "$NUMBER" --repo "$REPO" --merge --delete-branch=false
+          echo "MERGE SUCCEEDED"
