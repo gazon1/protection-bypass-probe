@@ -1,0 +1,44 @@
+name: Probe release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Create and push a side branch
+        run: |
+          set -euo pipefail
+          git config user.name probe
+          git config user.email probe@example.com
+          git checkout -b side
+          echo probe > probe.txt
+          git add probe.txt
+          git commit -m "chore: probe"
+          git push origin side
+      - name: Dispatch CI on the side branch and wait for the CI gate check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          gh api "repos/$REPO/actions/workflows/probe-ci.yml/dispatches" -f ref=side
+          RES=""
+          for i in $(seq 1 60); do
+            RES=$(gh api "repos/$REPO/commits/$SHA/check-runs" --jq '[.check_runs[] | select(.name=="CI gate") | .conclusion] | join(",")')
+            if [ "$RES" = "success" ]; then break; fi
+            sleep 5
+          done
+          echo "CI gate conclusion: $RES"
+          [ "$RES" = "success" ]
+      - name: Fast-forward main with the checked commit
+        run: |
+          set -euo pipefail
+          git push origin side:main
+          echo "PUSH TO MAIN SUCCEEDED"
